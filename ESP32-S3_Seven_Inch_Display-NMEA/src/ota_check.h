@@ -10,7 +10,8 @@
 //   3. posts it to this display's /update, so the usual OtaGuard checks apply.
 // Without internet on the phone/computer it just says so; manual upload still works.
 //
-// The same file is used by every display project; only the board key differs.
+// FORK ONLY (branch seven_inch_fork): BASE is dhskinner's installer, which has only
+// the 7" display. Don't merge this into seven_inch_display or upstream.
 
 #include <Arduino.h>
 
@@ -27,7 +28,7 @@ static String ota_check_html(const char* board_key, const char* current_version)
            "<script>(function(){");
     h += "var BOARD='"; h += board_key; h += "',CUR='"; h += current_version; h += "';";
     h += F(
-        "var BASE='https://boatingwiththebaileys.github.io/Marine-Displays/';"
+        "var BASE='https://dhskinner.github.io/Marine-Displays/';"
         "var st=document.getElementById('updst'),rows=document.getElementById('updrows'),"
             "prog=document.getElementById('updprog'),busy=false;"
         // v1.2.3 / v1.2.3-beta.4 -> [1,2,3,4] (a release sorts after its betas); else null

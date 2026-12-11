@@ -1,12 +1,12 @@
 # 7" display test installer
 
 Served at https://dhskinner.github.io/Marine-Displays/ by GitHub Pages from this `gh-pages` branch.
-The firmware is built from the `seven_inch_fork` branch, which is `seven_inch_display` (PR #58) plus
+The firmware is built from the `seven_inch_web_installer` branch, which is `seven_inch_display` (PR #58) plus
 one commit that points the display's "Check for updates" here.
 
 ## Publishing a new build
 
-1. Merge `seven_inch_display` into `seven_inch_fork` and commit everything.
+1. Merge `seven_inch_display` into `seven_inch_web_installer` and commit everything.
 2. Choose the next version, e.g. `v1.1.2-beta.3`. Build with the environment variables
    `GITHUB_REF_TYPE=tag` and `GITHUB_REF_NAME=v1.1.2-beta.3`, so the display reports that version.
    Don't push it as a tag: `v*` tags start the main project's release workflow.

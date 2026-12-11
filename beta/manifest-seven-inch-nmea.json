@@ -1,0 +1,29 @@
+{
+  "name": "Marine Display – 7in (NMEA 2000) test build",
+  "version": "v1.1.2-beta.2",
+  "new_install_prompt_erase": true,
+  "new_install_improv_wait_time": 0,
+  "builds": [
+    {
+      "chipFamily": "ESP32-S3",
+      "parts": [
+        {
+          "path": "marine-display-seven-inch-nmea/bootloader.bin",
+          "offset": 0
+        },
+        {
+          "path": "marine-display-seven-inch-nmea/partitions.bin",
+          "offset": 32768
+        },
+        {
+          "path": "marine-display-seven-inch-nmea/otadata.bin",
+          "offset": 167936
+        },
+        {
+          "path": "marine-display-seven-inch-nmea/app.bin",
+          "offset": 1048576
+        }
+      ]
+    }
+  ]
+}

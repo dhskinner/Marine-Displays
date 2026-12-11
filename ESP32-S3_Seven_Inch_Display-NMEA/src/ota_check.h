@@ -10,7 +10,7 @@
 //   3. posts it to this display's /update, so the usual OtaGuard checks apply.
 // Without internet on the phone/computer it just says so; manual upload still works.
 //
-// FORK ONLY (branch seven_inch_fork): BASE is dhskinner's installer, which has only
+// FORK ONLY (branch seven_inch_web_installer): BASE is dhskinner's installer, which has only
 // the 7" display. Don't merge this into seven_inch_display or upstream.
 
 #include <Arduino.h>

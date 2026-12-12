@@ -381,14 +381,18 @@ static const N2kField n2k_all_fields[] = {
     N2K_ENGINE2_RPM, N2K_ENGINE2_OIL_PRESSURE, N2K_ENGINE2_OIL_TEMP,
     N2K_ENGINE2_COOLANT_TEMP, N2K_ENGINE2_ALT_VOLTAGE,
     N2K_ENGINE2_FUEL_RATE, N2K_ENGINE2_HOURS, N2K_ENGINE2_EXHAUST_TEMP,
+    N2K_ENGINE2_BOOST, N2K_ENGINE2_TILT_TRIM, N2K_ENGINE2_LOAD, N2K_ENGINE2_TORQUE,
     // Transmission
     N2K_TRANS_GEAR, N2K_TRANS_OIL_PRESSURE, N2K_TRANS_OIL_TEMP,
+    N2K_TRANS2_GEAR, N2K_TRANS2_OIL_PRESSURE, N2K_TRANS2_OIL_TEMP,
     // Trip
-    N2K_TRIP_FUEL_USED, N2K_FUEL_RATE_AVG, N2K_FUEL_RATE_ECONOMY,
+    N2K_TRIP_FUEL_USED, N2K_TRIP2_FUEL_USED, N2K_FUEL_RATE_AVG, N2K_FUEL_RATE_ECONOMY,
     // Fluid levels
     N2K_FUEL_LEVEL, N2K_FRESHWATER_LEVEL, N2K_WASTEWATER_LEVEL,
     N2K_OIL_LEVEL, N2K_BLACKWATER_LEVEL, N2K_LIVEWELL_LEVEL,
     N2K_FUEL_CAPACITY, N2K_FRESHWATER_CAPACITY,
+    N2K_FUEL2_LEVEL, N2K_FUEL2_CAPACITY, N2K_FRESHWATER2_LEVEL, N2K_FRESHWATER2_CAPACITY,
+    N2K_WASTEWATER2_LEVEL, N2K_BLACKWATER2_LEVEL,
     // Navigation
     N2K_HEADING, N2K_MAGNETIC_DEVIATION, N2K_MAGNETIC_VARIATION_HDG,
     N2K_RATE_OF_TURN, N2K_MAGNETIC_VARIATION,
@@ -417,13 +421,32 @@ static const N2kField n2k_all_fields[] = {
     N2K_RUDDER_POSITION, N2K_TRIM_TAB_PORT, N2K_TRIM_TAB_STBD,
     // Battery / Electrical
     N2K_BATTERY_VOLTAGE, N2K_BATTERY_CURRENT, N2K_BATTERY_TEMPERATURE,
-    N2K_BATTERY2_VOLTAGE, N2K_BATTERY2_CURRENT,
-    N2K_BATTERY_SOC, N2K_BATTERY_TIME_REMAIN,
+    N2K_BATTERY2_VOLTAGE, N2K_BATTERY2_CURRENT, N2K_BATTERY2_TEMPERATURE,
+    N2K_BATTERY_SOC, N2K_BATTERY_TIME_REMAIN, N2K_BATTERY2_SOC, N2K_BATTERY2_TIME_REMAIN,
     N2K_DC_SOURCE_VOLTAGE, N2K_DC_SOURCE_CURRENT,
     // Time
     N2K_GNSS_DATETIME, N2K_SYSTEM_TIME,
 };
 static const int n2k_all_fields_count = sizeof(n2k_all_fields) / sizeof(n2k_all_fields[0]);
+
+static const char* const ALARM_HELP = "a red banner flashes over every screen, and the backlight comes on,";
+
+// Under a value's low / high alarm limits: what they do, and their unit
+static void alarm_note(String& out, const char* path) {
+    const uint16_t id = data_field_id_from_stored(path);
+    String unit;
+    if (id) {
+        const String p = String((int)id), si = data_field_unit(id);
+        convert_unit(0.0f, si, p, unit);
+        const int kind = data_field_angle_kind(p, si);
+        if (kind == DATA_ANGLE_BEARING || kind == DATA_ANGLE_PLAIN) unit = "&deg;";
+    }
+    out += "<small style='color:#888'>While the value is past an enabled limit, ";
+    out += ALARM_HELP;
+    out += " until it's back or you tap the banner. Limits are in the units the screen shows";
+    if (unit.length()) { out += " (the saved field: "; out += unit; out += ")"; }
+    out += ".</small>";
+}
 
 // Build an HTML <select> for an N2K field, appending directly to `out`
 // (which should be the PSRAM-backed html buffer).  This avoids allocating
@@ -570,10 +593,6 @@ const char* PREF_NAMESPACE = "gaugeconfig";
 #include "screen_config_c_api.h"
 
 // Expose runtime settings from other modules
-extern int buzzer_mode;
-extern uint16_t buzzer_cooldown_sec;
-extern bool first_run_buzzer;
-extern unsigned long last_buzzer_time;
 extern uint8_t LCD_Backlight;
 // UI control helpers (implemented in ui.c)
 extern "C" int ui_get_current_screen(void);
@@ -664,6 +683,35 @@ void screen_config_nvs_sync() {
                   (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
 }
 
+bool save_screen_configs_now() {
+    // The SD card's copy is the one loaded at start-up
+    if (SD_MMC.cardType() != CARD_NONE) {
+        if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < 20 * 1024) {       // the card needs some
+            Serial.println("[SAVE] Low internal RAM, screen settings not saved yet");
+            return false;
+        }
+        const size_t total = sizeof(ScreenConfig) * NUM_SCREENS;
+        if (!SD_MMC.exists("/config")) SD_MMC.mkdir("/config");
+        File f = SD_MMC.open("/config/screens.bin.tmp", FILE_WRITE);
+        size_t wrote = 0;
+        if (f) {
+            wrote = f.write((const uint8_t *)screen_configs, total);
+            f.flush();
+            f.close();
+        }
+        if (wrote == total) {
+            SD_MMC.remove("/config/screens.bin");
+            SD_MMC.rename("/config/screens.bin.tmp", "/config/screens.bin");
+        } else {
+            SD_MMC.remove("/config/screens.bin.tmp");
+            Serial.printf("[SAVE] Couldn't write /config/screens.bin (%u of %u bytes), old one kept\n",
+                          (unsigned)wrote, (unsigned)total);
+        }
+    }
+    screens_nvs_mark_dirty();
+    return true;
+}
+
 void save_preferences(bool skip_screen_blobs = false) {
     preferences.end();
     if (!preferences.begin(SETTINGS_NAMESPACE, false)) {
@@ -677,11 +725,10 @@ void save_preferences(bool skip_screen_blobs = false) {
         preferences.putString("own_mmsi", saved_own_mmsi);
         preferences.putUShort("signalk_port", saved_signalk_port);
         // Persist device settings
-        preferences.putUShort("buzzer_mode", (uint16_t)buzzer_mode);
-        preferences.putUShort("buzzer_cooldown", buzzer_cooldown_sec);
         preferences.putUShort("brightness", (uint16_t)LCD_Backlight);
         // Save auto-scroll setting
         preferences.putUShort("auto_scroll", auto_scroll_sec);
+        preferences.putUShort("data_timeout", data_timeout_sec);
         preferences.putUShort("unit_system", (uint16_t)unit_system);
         preferences.putUShort("screen_off_tmout", screen_off_timeout_min);
         preferences.putBool("rotate_180", display_rotate_180);
@@ -759,11 +806,10 @@ void save_preferences(bool skip_screen_blobs = false) {
                     preferences.putString("hostname", saved_hostname);
                     preferences.putUShort("wifi_wait", wifi_wait_sec);
                     preferences.putUShort("signalk_port", saved_signalk_port);
-                    preferences.putUShort("buzzer_mode", (uint16_t)buzzer_mode);
-                    preferences.putUShort("buzzer_cooldown", buzzer_cooldown_sec);
                     preferences.putUShort("auto_scroll", auto_scroll_sec);
                     preferences.putUShort("unit_system", (uint16_t)unit_system);
                     preferences.putUShort("screen_off_tmout", screen_off_timeout_min);
+                    preferences.putUShort("data_timeout", data_timeout_sec);
                     preferences.putBool("rotate_180", display_rotate_180);
                     for (int i = 0; i < NUM_SCREENS * 2; ++i) {
                         String key = String("skpath_") + i;
@@ -860,22 +906,17 @@ void load_preferences() {
         g_own_mmsi = (uint32_t)saved_own_mmsi.toInt();
         // Load auto-scroll interval (seconds)
         auto_scroll_sec = preferences.getUShort("auto_scroll", 0);
+        data_timeout_sec = preferences.getUShort("data_timeout", DATA_TIMEOUT_DEFAULT_SEC);
+        if (data_timeout_sec > DATA_TIMEOUT_MAX_SEC) data_timeout_sec = DATA_TIMEOUT_DEFAULT_SEC;
         unit_system = (UnitSystem)preferences.getUShort("unit_system", (uint16_t)UNIT_NAUTICAL_METRIC);
         screen_off_timeout_min = preferences.getUShort("screen_off_tmout", 0);
         display_rotate_180 = preferences.getBool("rotate_180", false);
         // Load device settings
-        buzzer_mode = (int)preferences.getUShort("buzzer_mode", (uint16_t)buzzer_mode);
-        buzzer_cooldown_sec = preferences.getUShort("buzzer_cooldown", buzzer_cooldown_sec);
-        // Arm cooldown timer so the first alarm fires after one cooldown period,
-        // preventing spurious alarm from 0.00 before real SK data arrives.
-        first_run_buzzer = false;
-        last_buzzer_time = millis();
         uint16_t saved_brightness = preferences.getUShort("brightness", (uint16_t)LCD_Backlight);
         LCD_Backlight = (uint8_t)saved_brightness;
         // Apply brightness to hardware
         extern void Set_Backlight(uint8_t Light);
         Set_Backlight(LCD_Backlight);
-            Serial.printf("[DEVICE SAVE] buzzer_mode=%d buzzer_cooldown_sec=%u first_run_buzzer=%d\n", buzzer_mode, buzzer_cooldown_sec, (int)first_run_buzzer);
         for (int i = 0; i < NUM_SCREENS * 2; ++i) {
             String key = String("skpath_") + i;
             signalk_paths[i] = preferences.getString(key.c_str(), "");
@@ -1275,7 +1316,9 @@ void handle_gauges_page() {
     // eliminating 3-12 KB of repeated <option> markup from every fragment response.
     // NMEA 2000 fields by PGN number (the first in the label's "[...]"), then
     // NMEA 0183 fields by sentence, e.g. "Speed Over Ground (RMC)".
-    html += "var N2K_OPTS_HTML='<option value=\"0\">-- None --</option>";
+    // Sent as [group, source, [[id, label], ...]] and built into options by
+    // fieldOpts(), which puts the fields that have arrived first in each group.
+    html += "var FIELD_GROUPS=[";
     {
         auto pgn_of = [](N2kField f) -> long {
             const char* l = n2k_field_label(f);
@@ -1285,26 +1328,85 @@ void handle_gauges_page() {
         std::vector<N2kField> order(n2k_all_fields, n2k_all_fields + n2k_all_fields_count);
         std::stable_sort(order.begin(), order.end(),
                          [&](N2kField a, N2kField b) { return pgn_of(a) < pgn_of(b); });
-        html += "<optgroup label=\"NMEA 2000\">";
+        html += "['NMEA 2000','n2k',[";
         for (N2kField f : order) {
-            html += "<option value=\""; html += (int)f; html += "\">";
-            html += n2k_field_label(f); html += "</option>";
+            html += "["; html += (int)f; html += ",\"";
+            html += n2k_field_label(f); html += "\"],";
         }
-        html += "</optgroup><optgroup label=\"NMEA 0183\">";
+        html += "]],['NMEA 0183','n0183',[";
         for (int i = 0; i < n0183_field_count(); ++i) {
             const N0183FieldInfo* fi = n0183_field_at(i);
-            html += "<option value=\""; html += (int)fi->id; html += "\">";
-            html += fi->label; html += " ("; html += fi->sentence; html += ")</option>";
+            html += "["; html += (int)fi->id; html += ",\"";
+            html += fi->label; html += " ("; html += fi->sentence; html += ")\"],";
         }
-        html += "</optgroup><optgroup label=\"I2C\">";
+        html += "]],['I2C','i2c',[";
         for (int i = 0; i < imu_field_count(); ++i) {
             const ImuFieldInfo* fi = imu_field_at(i);
-            html += "<option value=\""; html += (int)fi->id; html += "\">";
-            html += fi->label; html += " ("; html += imu_sensor_name(); html += ")</option>";
+            html += "["; html += (int)fi->id; html += ",\"";
+            html += fi->label; html += " ("; html += imu_sensor_name(); html += ")\"],";
         }
-        html += "</optgroup>";
+        html += "]]];\n";
     }
-    html += "<option value=\"__custom__\">Custom path...</option>';\n";
+    // HEARD: {demo: [sources showing demonstration data], f: {id: seconds since
+    // it arrived}} from /field-ages; null until that has loaded. A field not
+    // heard for FRESH seconds is shown as amber with its age, not as green.
+    html += "var HEARD=null,HEARD_KEYS='',FRESH=60;\n"
+            "function fieldOpts(){\n"
+            "  var h='<option value=\"0\">-- None --</option>',ages=HEARD?HEARD.f:{};\n"
+            "  FIELD_GROUPS.forEach(function(g){\n"
+            "    var on='',off='';\n"
+            "    g[2].forEach(function(f){\n"
+            "      if(ages[f[0]]!==undefined)on+='<option value=\"'+f[0]+'\">&#10003; '+f[1]+'</option>';\n"
+            "      else off+='<option value=\"'+f[0]+'\">'+f[1]+'</option>';\n"
+            "    });\n"
+            "    h+='<optgroup label=\"'+g[0]+'\">'+on+off+'</optgroup>';\n"
+            "  });\n"
+            "  return h+'<option value=\"__custom__\">Custom path...</option>';\n"
+            "}\n"
+            "var N2K_OPTS_HTML=fieldOpts();\n"
+            "function agoText(s){return s<120?s+' s':s<7200?Math.round(s/60)+' min':Math.round(s/3600)+' hours';}\n"
+    // The line under a field dropdown (after its custom path box)
+            "function fieldHint(sel){\n"
+            "  var t=sel.nextElementSibling||sel,h=t.nextElementSibling;\n"
+            "  if(!h||h.className!=='field-hint'){h=document.createElement('div');h.className='field-hint';\n"
+            "    h.style.cssText='font-size:0.85em;font-weight:600;margin:3px 0 6px';t.parentNode.insertBefore(h,t.nextSibling);}\n"
+            "  var v=sel.value;\n"
+            "  if(!HEARD||!v||v==='0'||v==='__custom__'){h.style.display='none';return;}\n"
+            "  h.style.display='block';\n"
+            "  var age=HEARD.f[v],src='n2k';\n"
+            "  FIELD_GROUPS.forEach(function(g){g[2].forEach(function(f){if(String(f[0])===v)src=g[1];});});\n"
+            "  if(age!==undefined&&age<=FRESH){\n"
+            "    h.innerHTML='&#10003; '+(HEARD.demo.indexOf(src)>=0?'In the demonstration data':src==='i2c'?'Coming from the motion sensor':'On your network');\n"
+            "    h.style.color='#1a7f37';\n"
+            "  }else{\n"
+            "    h.innerHTML='&#9888; '+(age===undefined?'Not heard yet':'Last heard '+agoText(age)+' ago');\n"
+            "    h.style.color='#b26a00';\n"
+            "  }\n"
+            "}\n"
+            "document.addEventListener('change',function(e){if(e.target.classList&&e.target.classList.contains('n2k-sel'))fieldHint(e.target);});\n"
+    // Dropdowns already on the page, including the tabs not shown. The lists
+    // are only rebuilt if a new field has been heard, and never the one in use.
+            "function refreshFields(root,rebuild){\n"
+            "  var sels=root.querySelectorAll('.n2k-sel');\n"
+            "  for(var i=0;i<sels.length;i++){\n"
+            "    var s=sels[i];if(!s.options.length)continue;\n"
+            "    if(rebuild&&s!==document.activeElement){var v=s.value;s.innerHTML=N2K_OPTS_HTML;s.value=v;}\n"
+            "    fieldHint(s);\n"
+            "  }\n"
+            "}\n"
+    // First asked for once the page has settled (the display handles one
+    // request at a time), then every 10 s so the lines stay true
+            "function loadHeard(){\n"
+            "  fetch('/field-ages').then(function(r){return r.json();}).then(function(d){\n"
+            "    HEARD=d;\n"
+            "    var keys=Object.keys(d.f).join(),rebuild=keys!==HEARD_KEYS;\n"
+            "    if(rebuild){HEARD_KEYS=keys;N2K_OPTS_HTML=fieldOpts();}\n"
+            "    refreshFields(document,rebuild);\n"
+            "    for(var k in tabNodes)refreshFields(tabNodes[k],rebuild);\n"
+            "    setTimeout(loadHeard,10000);\n"
+            "  }).catch(function(){setTimeout(loadHeard,3000);});\n"
+            "}\n"
+            "setTimeout(loadHeard,1500);\n";
 
     // Populate all .n2k-sel selects within a given DOM root element.
     // Reads the data-val attribute to set the correct initial selection,
@@ -1324,6 +1426,7 @@ void handle_gauges_page() {
     html += "      if(txt){txt.style.display='inline-block';txt.value=val;}\n";
     html += "      if(hid)hid.value=val;\n";
     html += "    }\n";
+    html += "    fieldHint(sel);\n";
     html += "  }\n";
     html += "}\n";
 
@@ -1686,7 +1789,9 @@ void handle_gauges_screen() {
     html += "<div><label>High Alarm &gt; <input name='num_high_thresh_" + String(s) + "' type='number' step='any' value='" + String(screen_configs[s].max[0][2]) + "' style='width:90px'></label> ";
     html += "<label><input type='checkbox' name='num_high_buz_" + String(s) + "'";
     if (screen_configs[s].buzzer[0][2]) html += " checked";
-    html += "> Enable</label></div></div></div>";
+    html += "> Enable</label></div></div>";
+    alarm_note(html, screen_configs[s].number_path);
+    html += "</div>";
     } // end displayType == DISPLAY_TYPE_NUMBER
     flushHtml();
 
@@ -1803,7 +1908,9 @@ void handle_gauges_screen() {
     html += "<label>High &gt; <input name='dual_top_high_thresh_" + String(s) + "' type='number' step='any' value='" + String(screen_configs[s].max[0][2]) + "' style='width:90px'></label> ";
     html += "<label><input type='checkbox' name='dual_top_high_buz_" + String(s) + "'";
     if (screen_configs[s].buzzer[0][2]) html += " checked";
-    html += "> Enable</label></div></div>";
+    html += "> Enable</label></div>";
+    alarm_note(html, screen_configs[s].dual_top_path);
+    html += "</div>";
     flushHtml();
     // Bottom
     html += "<h5>Bottom Display</h5>";
@@ -1834,7 +1941,9 @@ void handle_gauges_screen() {
     html += "<label>High &gt; <input name='dual_bot_high_thresh_" + String(s) + "' type='number' step='any' value='" + String(screen_configs[s].max[1][2]) + "' style='width:90px'></label> ";
     html += "<label><input type='checkbox' name='dual_bot_high_buz_" + String(s) + "'";
     if (screen_configs[s].buzzer[1][2]) html += " checked";
-    html += "> Enable</label></div></div>";
+    html += "> Enable</label></div>";
+    alarm_note(html, screen_configs[s].dual_bottom_path);
+    html += "</div>";
     } // end displayType == DISPLAY_TYPE_DUAL
     flushHtml();
 
@@ -1880,7 +1989,9 @@ void handle_gauges_screen() {
         html += "<label>High &gt; <input name='mv_high_thresh_" + id + "' type='number' step='any' value='" + String(multi_slot_high(mc, k)) + "' style='width:80px'></label> ";
         html += "<label><input type='checkbox' name='mv_high_buz_" + id + "'";
         if (multi_slot_high_buz(mc, k)) html += " checked";
-        html += "> Enable</label></div></div>";
+        html += "> Enable</label></div>";
+        alarm_note(html, multi_slot_path(mc, k));
+        html += "</div>";
     }
     flushHtml();
     } // end Quad / Hex / Octo
@@ -1955,7 +2066,9 @@ void handle_gauges_screen() {
             html += ">" + String(posopts[_po].n) + "</option>";
         }
         html += "</select></label></div></div>"; // close icon-row
-        // Zone controls
+        // Zone controls. Gauge + Value has no bottom gauge, and keeps its
+        // centre value's alarm limits in that one's zones.
+        if (g == 1 && displayType == DISPLAY_TYPE_GAUGE_NUMBER) { html += "</div>"; continue; }
         html += "<div class='zone-row'>";
         for (int i = 1; i <= 4; ++i) {
             float minVal = screen_configs[s].min[g][i];
@@ -1969,11 +2082,23 @@ void handle_gauges_screen() {
             html += "<div class='zone-item small'><label>Transparent <input name='trn" + String(s) + String(g) + String(i) + "' type='checkbox'";
             if (transVal) html += " checked";
             html += "></label></div>";
-            html += "<div class='zone-item small'><label>Buzzer <input name='bzr" + String(s) + String(g) + String(i) + "' type='checkbox'";
+            html += "<div class='zone-item small'><label>Alarm <input name='bzr" + String(s) + String(g) + String(i) + "' type='checkbox'";
             if (bzrVal) html += " checked";
             html += "></label></div>";
         }
-        html += "</div></div>"; // close zone-row + icon-section
+        html += "</div>"; // close zone-row
+        {
+            const String raw = data_field_unit(data_field_id_from_stored(signalk_paths[idx]));
+            static const char* const NAMES[][2] = {{"K", "kelvin (&deg;C + 273.15)"}, {"Pa", "pascals (bar &times; 100000)"},
+                {"Hz", "turns per second (RPM &divide; 60)"}, {"ratio", "0 to 1 (1 = 100%)"}, {"m3", "cubic metres (litres &divide; 1000)"},
+                {"rad", "radians"}, {"s", "seconds"}, {"m/s", "metres per second (knots &times; 0.514)"}, {"m_depth", "metres"}};
+            const char* name = raw.c_str();
+            for (const auto& n : NAMES) if (raw == n[0]) name = n[1];
+            html += "<small style='color:#888'>Alarm: " + String(ALARM_HELP) + " while the value is between that Min and Max.";
+            if (name[0]) html += " Min and Max are like the calibration values above: this field's are in " + String(name) + ".";
+            html += "</small>";
+        }
+        html += "</div>"; // close icon-section
         flushHtml();
     }
     } // end displayType == GAUGE or GAUGE_NUMBER
@@ -2008,7 +2133,9 @@ void handle_gauges_screen() {
     html += "<div><label>High Alarm &gt; <input name='gnum_high_thresh_" + String(s) + "' type='number' step='any' value='" + String(screen_configs[s].max[1][2]) + "' style='width:90px'></label> ";
     html += "<label><input type='checkbox' name='gnum_high_buz_" + String(s) + "'";
     if (screen_configs[s].buzzer[1][2]) html += " checked";
-    html += "> Enable</label></div></div></div>";
+    html += "> Enable</label></div></div>";
+    alarm_note(html, screen_configs[s].gauge_num_center_path);
+    html += "</div>";
     } // end displayType == DISPLAY_TYPE_GAUGE_NUMBER
     flushHtml();
 
@@ -2084,6 +2211,7 @@ void handle_gauges_screen() {
     // ── AIS Display config ───────────────────────────────────────────
     if (displayType == DISPLAY_TYPE_AIS) {
     html += "<h4>AIS Radar Settings</h4>";
+    html += "<p style='color:#aaa;'>The + and &minus; buttons on the display change the range too.</p>";
     html += "<div style='margin-bottom:8px;'><label>Range: <select name='ais_range_" + String(s) + "'>";
     const char* aisRangeNames[] = {"0.1 NM","0.5 NM","1 NM","2 NM","5 NM","10 NM","20 NM"};
     for (int ar = 0; ar < 7; ar++) {
@@ -2352,12 +2480,11 @@ void handle_gauges_screen() {
         html += "<label>To: <input name='dial_sto_" + id + "' type='number' step='any' value='" + String(b) + "' style='width:80px'></label>";
         html += "<label>Color: <input name='dial_scol_" + id + "' type='color' value='" +
                 String(d.sector[k].color[0] ? d.sector[k].color : "#F5C400") + "'></label>";
-        html += "<label title='sound the buzzer while the value is in this sector'><input type='checkbox' name='dial_sbuz_" + id +
-                "' value='1'" + String((d.sector_buz & (1 << k)) ? " checked" : "") + "> Buzzer</label></div>";
+        html += "<label title='flash the alarm banner while the value is in this sector'><input type='checkbox' name='dial_sbuz_" + id +
+                "' value='1'" + String((d.sector_buz & (1 << k)) ? " checked" : "") + "> Alarm</label></div>";
     }
     html += "<small style='color:#888'>Drawn on the scale's band, under the tick marks. "
-            "Buzzer: sounds (repeating after the cooldown) while the value is in the sector, "
-            "as set by the Buzzer mode in Device Settings (Off / Global / Per-screen).</small></div>";
+            "Alarm: " + String(ALARM_HELP) + " while the value is in the sector.</small></div>";
     flushHtml();
 
     // Needle and value
@@ -2410,7 +2537,8 @@ void handle_gauges_screen() {
     // ── Anchor Alarm config ───────────────────────────────────────────────
     if (displayType == DISPLAY_TYPE_ANCHOR) {
     html += "<h4>Anchor Alarm Settings</h4>";
-    html += "<p style='color:#aaa;'>Tap the map to place the anchor, or use <b>Drop Here</b> to drop at the current boat position. Use [&minus;]/[+] to adjust the alarm radius. Arm/disarm the alarm with the ALARM button.</p>";
+    html += "<p style='color:#aaa;'>Use <b>Drop Here</b> on the display to set the anchor at the boat's position, and [&minus;]/[+] to adjust the alarm radius. To move the anchor, use the arrows and then the green tick. Arm/disarm the alarm with the ALARM button. To lift the anchor, tap <b>Anchor Set</b> twice: that turns the alarm off and clears the track.</p>";
+    html += "<p style='color:#aaa;'>While the alarm is on, a red banner flashes over every screen if the boat leaves the circle or no GPS position arrives for 10 seconds. It also turns the screen back on. <b>This display has no buzzer, so the alarm makes no sound.</b></p>";
     html += "<p style='color:#aaa;'>GPS position is required (NMEA 2000 PGN 129025/129029). Track history is stored in RAM and lost on reboot.</p>";
     // Depth source — stored in number_path (unused for anchor display type)
     {
@@ -2470,7 +2598,6 @@ void handle_save_gauges() {
                 String skpathKey = "skpath_" + String(s) + "_" + String(g);
                 if (config_server.hasArg(skpathKey)) {
                     signalk_paths[idx] = config_server.arg(skpathKey);
-                    n2k_refresh_slot_fields();   // receive tasks read this, not the Strings
                 }
                 // Save icon selection
                 String iconKey = "icon_" + String(s) + "_" + String(g);
@@ -3016,7 +3143,7 @@ void handle_save_gauges() {
                 // saving the (hidden) gauge form fields would overwrite those values.
                 if (config_server.hasArg(firstZoneKey) &&
                     (screen_configs[s].display_type == DISPLAY_TYPE_GAUGE ||
-                     screen_configs[s].display_type == DISPLAY_TYPE_GAUGE_NUMBER)) {
+                     (screen_configs[s].display_type == DISPLAY_TYPE_GAUGE_NUMBER && g == 0))) {   // g 1: centre alarm limits
                     for (int i = 1; i <= 4; ++i) {
                         String minKey = "mnv" + String(s) + String(g) + String(i);
                         String maxKey = "mxv" + String(s) + String(g) + String(i);
@@ -3242,6 +3369,72 @@ void handle_save_gauges() {
     }
 }
 
+// ── Data Sources page ────────────────────────────────────────────────
+// Which NMEA 2000 device each value comes from, refreshed every 2 s
+
+static String json_escape(const String& in);
+
+// [[name, value, device, instance, seconds ago, other device, its instance], ...]
+// other device: one sending the same field, not used; -1 = none lately
+static void handle_n2k_sources() {
+    String j;
+    j.reserve(8192);
+    j = "[";
+    for (N2kField f : n2k_all_fields) {
+        N2kSourceLock l;
+        if (!n2k_field_source(f, &l)) continue;
+        const uint32_t now = millis();
+        const String path = String((int)f), si = data_field_unit(f), label = data_field_label(f);
+        String unit, text = "--";
+        const float v = get_sensor_value_by_path(path);
+        if (!isnan(v)) {
+            const float shown = convert_unit(v, si, path, unit);
+            const int kind = data_field_angle_kind(path, si);
+            if (kind == DATA_ANGLE_BEARING || kind == DATA_ANGLE_PLAIN) unit = "\xC2\xB0";
+            text = String(shown, (unsigned)(f == N2K_LATITUDE || f == N2K_LONGITUDE ? 5 : get_display_decimals(label.c_str())));
+            if (unit.length()) text += (unit == "\xC2\xB0" ? "" : " ") + unit;
+        }
+        const bool other = l.other_ms != 0 && now - l.other_ms < 60000;
+        if (j.length() > 1) j += ",";
+        j += "[\"" + json_escape(label) + "\",\"" + json_escape(text) + "\"," + l.src + "," + l.inst + "," +
+             (uint32_t)((now - l.ms) / 1000) + "," + (other ? (int)l.other_src : -1) + "," + (int)l.other_inst + "]";
+    }
+    j += "]";
+    config_server.sendHeader("Cache-Control", "no-store");
+    config_server.send(200, "application/json", j);
+}
+
+static void handle_sources_page() {
+    String html = "<!DOCTYPE html><html><head><meta charset='UTF-8'>";
+    html += STYLE;
+    html += "<title>Data Sources</title></head><body><div class='container'>"
+            "<h2>Data Sources</h2>"
+            "<p style='font-size:0.9em'>Where each NMEA 2000 value comes from. A value follows one device, "
+            "so two GPSs or two depth sounders don't take turns on it:</p>"
+            "<ul style='font-size:0.9em;text-align:left'>"
+            "<li>The lowest instance (tank 0 before tank 1). Instance 1 of an engine, tank or battery also has its own &ldquo;2&rdquo; field.</li>"
+            "<li>Of devices with the same instance, the first one heard. If it sends nothing for 10 seconds, the next takes over.</li></ul>"
+            "<div style='overflow-x:auto'><table style='width:100%;border-collapse:collapse;font-size:0.9em'>"
+            "<thead><tr style='text-align:left;border-bottom:1px solid #999'>"
+            "<th>Data</th><th>Value</th><th>Device address</th><th>Instance</th><th>Last heard</th><th>Also sent by</th></tr></thead>"
+            "<tbody id='rows'><tr><td colspan='6'>Loading&hellip;</td></tr></tbody></table></div>"
+            "<p style='margin-top:20px'><a href='/'>&#8592; Back</a></p>"
+            "<script>"
+            "function cell(r,t,c){var d=r.insertCell();d.textContent=t;d.style.padding='3px 4px';if(c)d.style.color=c;}"
+            "function load(){fetch('/n2k-sources').then(function(r){return r.json();}).then(function(d){"
+            "var b=document.getElementById('rows');b.textContent='';"
+            "if(!d.length){cell(b.insertRow(),'No NMEA 2000 data received yet.');b.rows[0].cells[0].colSpan=6;return;}"
+            "d.sort(function(a,b){return a[0].localeCompare(b[0],undefined,{numeric:true});});"
+            "d.forEach(function(e){var r=b.insertRow(),old=e[4]>10;r.style.borderBottom='1px solid #ddd';"
+            "cell(r,e[0]);cell(r,e[1]);cell(r,e[2]);cell(r,e[3]);"
+            "cell(r,e[4]<3?'now':e[4]<120?e[4]+' s ago':Math.round(e[4]/60)+' min ago',old?'#b26a00':'');"
+            "cell(r,e[5]<0?'':'device '+e[5]+', instance '+e[6]);});"
+            "}).catch(function(){});}"
+            "load();setInterval(load,2000);"
+            "</script></div></body></html>";
+    config_server.send(200, "text/html", html);
+}
+
 void handle_root() {
     int cs = ui_get_current_screen();
     String html = "<html><head>";
@@ -3271,6 +3464,7 @@ void handle_root() {
 
     html += "<div class='root-actions' style='margin-top:12px;'>";
     html += "<button class='tab-btn' onclick=\"location.href='/data'\">Data Setup</button>";
+    html += "<button class='tab-btn' onclick=\"location.href='/sources'\">Data Sources</button>";
     html += "<button class='tab-btn' onclick=\"location.href='/network'\">Network Setup</button>";
     html += "<button class='tab-btn' onclick=\"location.href='/gauges'\">Gauge Setup</button>";
     html += "<button class='tab-btn' onclick=\"location.href='/needles'\">Needles</button>";
@@ -3490,7 +3684,9 @@ void handle_data_page() {
     html += "<title>Data Setup</title>"
             "<style>"
             "#traffic{background:#0d1117;color:#c9d1d9;font:12px/1.35 Consolas,Menlo,monospace;height:220px;overflow-y:auto;"
-              "margin:6px 0 0;padding:6px 8px;border-radius:6px;white-space:pre;}"
+              "margin:6px 0 0;padding:6px 8px;border-radius:6px;white-space:pre;"
+              // Or the browser scrolls the whole page when old lines are removed
+              "overflow-anchor:none}"
             "#traffic .b{color:#ff7b72}#traffic .j{color:#8b949e}#traffic .i{color:#79c0ff}"
             ".traffic-bar{display:flex;justify-content:space-between;align-items:center;font-size:0.85em;color:#666;margin-top:10px}"
             ".traffic-bar button{padding:3px 10px;cursor:pointer;margin-left:4px}"
@@ -3560,8 +3756,6 @@ void handle_data_page() {
         html += "</select></div>";
         html += "<div class='form-row'><label>Reconnect automatically:</label><input name='reconnect' type='checkbox' value='1'"
                 + String(ns.auto_reconnect ? " checked" : "") + "></div>";
-        html += "<div class='form-row'><label></label><small style='color:#666'>If no data arrives for 10 s (the instrument restarted or a cable "
-                "came loose), the display reopens the port, then tries again after 5, 10, 20 and 40 s, and every 60 s after that until data comes back.</small></div>";
         html += "<p style='color:#888;font-size:0.85em;margin:4px 0 0'>Wire the instrument's NMEA 0183 output to the RS485 terminal: "
                 "its &ldquo;+&rdquo; (or A, TX+) to A and its &ldquo;&minus;&rdquo; (or B, TX&minus;) to B. "
                 "If the traffic below shows garbled characters, check the baud rate or swap the A and B wires. "
@@ -3628,8 +3822,10 @@ void handle_data_page() {
                 "h+='<div'+(c?' class=\"'+c+'\"':'')+'>'+esc(t)+'</div>';"
               "});"
               "tr.insertAdjacentHTML('beforeend',h);"
+              "var y=tr.scrollTop,full=tr.scrollHeight;"
               "while(tr.childNodes.length>MAXL)tr.removeChild(tr.firstChild);"
-              "if(atEnd)tr.scrollTop=tr.scrollHeight;"
+              // Follow the newest line, or if scrolled up stay on the same lines
+              "tr.scrollTop=atEnd?tr.scrollHeight:y-(full-tr.scrollHeight);"
             "}"
             "function poll0183(){"
               "fetch('/nmea0183/log?since='+seq0183).then(function(r){return r.json();}).then(function(d){"
@@ -3757,18 +3953,6 @@ void handle_device_page() {
     html += "<div class='tab-content'>";
     html += "<h2>Device Setup</h2>";
     html += "<form method='POST' action='/save-device'>";
-    // Buzzer mode + cooldown on one row
-    html += "<div class='form-row'><label>Buzzer:</label><select name='buzzer_mode'>";
-    html += "<option value='0'" + String(buzzer_mode==0?" selected":"") + ">Off</option>";
-    html += "<option value='1'" + String(buzzer_mode==1?" selected":"") + ">Global</option>";
-    html += "<option value='2'" + String(buzzer_mode==2?" selected":"") + ">Per-screen</option>";
-    html += "</select><select name='buzzer_cooldown'>";
-    html += "<option value='0'" + String(buzzer_cooldown_sec==0?" selected":"") + ">Constant</option>";
-    html += "<option value='5'" + String(buzzer_cooldown_sec==5?" selected":"") + ">5s pause</option>";
-    html += "<option value='10'" + String(buzzer_cooldown_sec==10?" selected":"") + ">10s pause</option>";
-    html += "<option value='30'" + String(buzzer_cooldown_sec==30?" selected":"") + ">30s pause</option>";
-    html += "<option value='60'" + String(buzzer_cooldown_sec==60?" selected":"") + ">60s pause</option>";
-    html += "</select></div>";
     // Auto-scroll (dropdown matching screen options)
     if (!Touch_Present()) {
         html += "<p style='background:#fff3e0;border:1px solid #ffcc80;border-radius:6px;padding:8px 10px'>"
@@ -3789,6 +3973,22 @@ void handle_device_page() {
     html += "<option value='10'" + String(screen_off_timeout_min==10?" selected":"") + ">10 min</option>";
     html += "<option value='30'" + String(screen_off_timeout_min==30?" selected":"") + ">30 min</option>";
     html += "</select></div>";
+    // When a field that has stopped arriving counts as no data
+    {
+        static const struct { uint16_t sec; const char* name; } T[] = {
+            {10, "10 s"}, {30, "30 s"}, {60, "1 min"}, {120, "2 min"}, {300, "5 min"}, {600, "10 min"}, {0, "Never"}};
+        bool listed = false;
+        html += "<div class='form-row'><label>No data after:</label><select name='data_timeout' "
+                "title='A field that stops arriving: its needle hides and its value shows --'>";
+        for (const auto& t : T) {
+            if (t.sec == data_timeout_sec) listed = true;
+            html += "<option value='" + String(t.sec) + "'" + (t.sec == data_timeout_sec ? " selected" : "") + ">" + t.name + "</option>";
+        }
+        if (!listed)                                  // from a loaded configuration file
+            html += "<option value='" + String(data_timeout_sec) + "' selected>" + String(data_timeout_sec) + " s</option>";
+        html += "</select></div><p style='font-size:0.85em;color:#555;margin:2px 0 10px'>When a field stops arriving for this long, "
+                "its gauge needle hides and its value shows <b>--</b>. Headings, angles, wind and dials do so after 5 seconds.</p>";
+    }
     // Rotate 180° (for a display mounted upside down)
     html += "<div class='form-row'><label>Rotate 180&deg;:</label><input name='rotate_180' type='checkbox' value='1'"
             + String(display_rotate_180 ? " checked" : "") + "></div>";
@@ -3859,18 +4059,7 @@ void handle_device_page() {
 void handle_save_device() {
     if (config_server.method() == HTTP_POST) {
         // Read and apply posted values
-        int bm = config_server.arg("buzzer_mode").toInt();
-        uint16_t bcd = (uint16_t)config_server.arg("buzzer_cooldown").toInt();
         uint16_t asc = (uint16_t)config_server.arg("auto_scroll").toInt();
-
-        buzzer_mode = bm;
-        buzzer_cooldown_sec = bcd;
-        // Arm cooldown so first alarm fires after one cooldown period, not immediately.
-        // Prevents spurious alarm on 0.00 value when mode is first enabled.
-        first_run_buzzer = false;
-        last_buzzer_time = millis();
-        Serial.printf("[DEVICE SAVE_POST] buzzer_mode=%d buzzer_cooldown_sec=%u first_run_buzzer=%d auto_scroll=%u\n",
-                  buzzer_mode, buzzer_cooldown_sec, (int)first_run_buzzer, (unsigned)auto_scroll_sec);
 
         auto_scroll_sec = asc;
         // Apply auto-scroll at runtime
@@ -3881,6 +4070,12 @@ void handle_save_device() {
         // Only accept the allowed values; anything else → always on
         if (sot != 1 && sot != 5 && sot != 10 && sot != 30) sot = 0;
         screen_off_timeout_min = sot;
+
+        // No data after
+        if (config_server.hasArg("data_timeout")) {
+            const long dt = config_server.arg("data_timeout").toInt();
+            if (dt >= 0 && dt <= DATA_TIMEOUT_MAX_SEC) data_timeout_sec = (uint16_t)dt;
+        }
 
         // Rotate 180°: an unchecked checkbox isn't posted at all, so absence = off.
         // The rotation itself is applied by loop(), not here (LVGL isn't safe
@@ -3924,7 +4119,11 @@ void handle_save_device() {
 }
 
 // Needle style WebUI handlers
+extern uint32_t g_needle_preview_until;         // main.cpp: show needles even with no data
+static const uint32_t NEEDLE_PREVIEW_MS = 60000;
+
 void handle_needles_page() {
+    g_needle_preview_until = millis() + NEEDLE_PREVIEW_MS;
     if (config_server.method() != HTTP_GET) {
         config_server.send(405, "text/plain", "Method Not Allowed");
         return;
@@ -4000,6 +4199,7 @@ void handle_needles_page() {
 }
 
 void handle_save_needles() {
+    g_needle_preview_until = millis() + NEEDLE_PREVIEW_MS;
     if (config_server.method() != HTTP_POST) {
         config_server.send(405, "text/plain", "Method Not Allowed");
         return;
@@ -4037,6 +4237,37 @@ void handle_save_needles() {
 }
 
 
+// ── Rejoining WiFi ───────────────────────────────────────────────────
+// Set once WiFi has connected at start-up. If it never did, the display is
+// running its setup hotspot, which this leaves alone.
+static bool s_wifi_sta_ok = false;
+
+// Called from loop(). If the connection drops (router restarted, out of
+// range) and the WiFi library doesn't get it back, ask again once a minute.
+// Otherwise the display could stay off the network until it was restarted.
+void wifi_keepalive() {
+    if (!s_wifi_sta_ok || WiFi.getMode() != WIFI_STA) return;
+    static bool down = false;
+    static uint32_t down_ms = 0, last_try = 0;
+    const uint32_t now = millis();
+    if (WiFi.status() == WL_CONNECTED) {
+        if (down) Serial.printf("[WiFi] Back after %u s, signal %d dBm, IP %s\n", (unsigned)((now - down_ms) / 1000),
+                                (int)WiFi.RSSI(), WiFi.localIP().toString().c_str());
+        down = false;
+        return;
+    }
+    if (!down) {
+        down = true;
+        down_ms = last_try = now;
+        Serial.println("[WiFi] Connection lost");
+        return;
+    }
+    if (now - last_try < 60000 || g_wifi_scan_running) return;    // a rejoin would end the scan
+    last_try = now;
+    Serial.println("[WiFi] Still not connected, trying again");
+    WiFi.reconnect();
+}
+
 void setup_network() {
     Serial.begin(115200);
     delay(100);
@@ -4072,6 +4303,7 @@ void setup_network() {
         }
     }
     if (WiFi.status() == WL_CONNECTED) {
+        s_wifi_sta_ok = true;
         // Disable power-save so the radio stays awake between loop() calls.
         WiFi.setSleep(false);
         Serial.printf("\nWiFi connected! Signal %d dBm (-50 good, -70 weak, -80 poor)\n", (int)WiFi.RSSI());
@@ -4145,6 +4377,19 @@ void setup_network() {
         uint32_t since = config_server.hasArg("since") ? (uint32_t)strtoul(config_server.arg("since").c_str(), nullptr, 10) : 0;
         config_server.sendHeader("Cache-Control", "no-store");
         config_server.send(200, "application/json", nmea0183_log_json(since));
+    });
+    config_server.on("/sources", HTTP_GET, handle_sources_page);
+    config_server.on("/n2k-sources", HTTP_GET, handle_n2k_sources);
+    // When each data field last arrived, for the line under the field dropdowns
+    config_server.on("/field-ages", HTTP_GET, []() {
+        String j = "{\"demo\":[";
+        if (n2k_demo_selected()) j += "\"n2k\",";
+        if (nmea0183_settings().port == NMEA0183_PORT_DEMO) j += "\"n0183\",";
+        if (imu_source() == IMU_SRC_DEMO) j += "\"i2c\",";
+        if (j.endsWith(",")) j.remove(j.length() - 1);
+        j += "],\"f\":" + field_ages_json() + "}";
+        config_server.sendHeader("Cache-Control", "no-store");
+        config_server.send(200, "application/json", j);
     });
     config_server.on("/n2k-stats", HTTP_GET, []() {
         String json = "{\"pgns\":" + String(get_n2k_msg_count());

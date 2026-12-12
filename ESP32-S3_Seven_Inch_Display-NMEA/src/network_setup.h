@@ -32,6 +32,8 @@ void setup_network();
 
 // Call from loop() to collect async WiFi scan results into the cache
 void poll_wifi_scan();
+// Rejoin WiFi if a working connection is lost (called from loop)
+void wifi_keepalive();
 
 // Returns the custom display label for a given screen/slot, or "" if not set.
 // Slot 0 = primary (Number / Dual-top / Quad-TL / GaugeNum-center)
@@ -94,6 +96,9 @@ void load_preferences();
 // From loop(): brings the NVS copy of the screen settings up to date after
 // a save that went to the SD card only (once the settings pages close)
 void screen_config_nvs_sync();
+// Saves screen settings changed on the display itself (the AIS range). False
+// if internal RAM is too short for now: try again later.
+bool save_screen_configs_now();
 
 // Dump loaded `screen_configs` to the log for debugging
 void dump_screen_configs();

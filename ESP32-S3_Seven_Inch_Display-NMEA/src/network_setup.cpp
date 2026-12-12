@@ -5017,8 +5017,10 @@ void handle_ota_page() {
     html += ota_check_html("seven-inch-nmea", FW_VERSION);
     html += "<h3>Or upload a file</h3>";
     html += "<form method='POST' action='/update' enctype='multipart/form-data'>";
-    html += "<p>Select the <b>update file</b> for this display, named <code>ota-marine-display-....bin</code>, "
-            "from the <a href='https://github.com/Boatingwiththebaileys/Marine-Displays/releases' target='_blank'>GitHub releases</a>. "
+    // FORK ONLY (branch seven_inch_web_installer): no link, as the main project's
+    // releases have no 7" firmware. Don't merge this into seven_inch_display or upstream.
+    html += "<p>Use <b>Check for updates</b> above, unless you've been sent an <b>update file</b> for this "
+            "7&quot; display, named <code>ota-marine-display-....bin</code>. "
             "The installer files (<code>marine-display-....bin</code> without <code>ota-</code>) won't work here.</p>";
     html += "<input type='file' name='firmware' accept='.bin' required style='margin-bottom:12px'><br>";
     html += "<input type='submit' value='Upload &amp; Flash' "
